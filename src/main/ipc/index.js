@@ -74,6 +74,7 @@ export function registerAllHandlers() {
 
       currentProjectDb = db;
       currentProjectPath = dbPath;
+      upgradeProject(db);
       loadShortcutMap(db);
 
       const registry = getRegistryDb();
@@ -122,18 +123,6 @@ export function registerAllHandlers() {
     const imageCount = currentProjectDb.prepare('SELECT COUNT(*) as count FROM image').get();
     const meta = currentProjectDb.prepare('SELECT * FROM project LIMIT 1').get();
     return { data: { ...meta, image_count: imageCount.count } };
-  });
-
-  // Migrate old project to current schema (removes deprecated dimensions)
-  ipcMain.handle('project:migrate', async () => {
-    if (!currentProjectDb) return { error: '没有打开的项目' };
-    try {
-      const result = upgradeProject(currentProjectDb);
-      loadShortcutMap(currentProjectDb);
-      return { data: result };
-    } catch (err) {
-      return { error: err.message };
-    }
   });
 
   // ==============================
@@ -295,28 +284,50 @@ export function registerAllHandlers() {
 
   ipcMain.handle(IPC.TAG_CREATE, async (_event, dimensionId, name, shortcutKey) => {
     if (!currentProjectDb) return { error: '没有打开的项目' };
+    const trimmed = (name || '').trim();
+    if (!trimmed) return { error: '标签名称不能为空' };
+    const dup = currentProjectDb.prepare(
+      'SELECT 1 FROM tag WHERE dimension_id = ? AND name = ?'
+    ).get(dimensionId, trimmed);
+    if (dup) return { error: '标签已存在' };
     const maxOrder = currentProjectDb.prepare('SELECT MAX(sort_order) as max FROM tag WHERE dimension_id = ?').get(dimensionId);
     const result = currentProjectDb.prepare(
       'INSERT INTO tag (dimension_id, name, shortcut_key, sort_order) VALUES (?, ?, ?, ?)'
-    ).run(dimensionId, name, shortcutKey || null, (maxOrder?.max || 0) + 1);
-    return { data: { id: Number(result.lastInsertRowid), dimension_id: dimensionId, name, shortcut_key: shortcutKey } };
+    ).run(dimensionId, trimmed, shortcutKey || null, (maxOrder?.max || 0) + 1);
+    if (shortcutKey) loadShortcutMap(currentProjectDb);
+    return { data: { id: Number(result.lastInsertRowid), dimension_id: dimensionId, name: trimmed, shortcut_key: shortcutKey } };
   });
 
   ipcMain.handle(IPC.TAG_UPDATE, async (_event, id, updates) => {
     if (!currentProjectDb) return { error: '没有打开的项目' };
     const fields = []; const values = [];
     for (const [key, value] of Object.entries(updates)) {
-      if (['name','shortcut_key','sort_order'].includes(key)) { fields.push(`${key} = ?`); values.push(value); }
+      if (!['name','shortcut_key','sort_order'].includes(key)) continue;
+      const v = key === 'name' ? String(value ?? '').trim() : value;
+      if (key === 'name' && !v) return { error: '标签名称不能为空' };
+      fields.push(`${key} = ?`); values.push(v);
     }
-    if (fields.length > 0) {
-      currentProjectDb.prepare(`UPDATE tag SET ${fields.join(', ')} WHERE id = ?`).run(...values, id);
+    if (fields.length === 0) return { data: true };
+
+    if (updates.name !== undefined) {
+      const cur = currentProjectDb.prepare('SELECT dimension_id FROM tag WHERE id = ?').get(id);
+      if (cur) {
+        const dup = currentProjectDb.prepare(
+          'SELECT 1 FROM tag WHERE dimension_id = ? AND name = ? AND id != ?'
+        ).get(cur.dimension_id, String(updates.name).trim(), id);
+        if (dup) return { error: '标签已存在' };
+      }
     }
+
+    currentProjectDb.prepare(`UPDATE tag SET ${fields.join(', ')} WHERE id = ?`).run(...values, id);
+    loadShortcutMap(currentProjectDb);
     return { data: true };
   });
 
   ipcMain.handle(IPC.TAG_DELETE, async (_event, id) => {
     if (!currentProjectDb) return { error: '没有打开的项目' };
     currentProjectDb.prepare('DELETE FROM tag WHERE id = ?').run(id);
+    loadShortcutMap(currentProjectDb);
     return { data: true };
   });
 
@@ -422,10 +433,21 @@ export function registerAllHandlers() {
       query += ` AND id IN (SELECT image_id FROM image_tag WHERE tag_id IN (${ph}))`;
       params.push(...filters.tagIds);
     }
-    if (filters?.minRating > 0) { query += ' AND rating >= ?'; params.push(filters.minRating); }
+    if (filters?.ratings?.length > 0) {
+      const ph = filters.ratings.map(() => '?').join(',');
+      query += ` AND COALESCE(rating, 0) IN (${ph})`;
+      params.push(...filters.ratings);
+    }
     if (filters?.favoriteOnly) { query += ' AND is_favorite = 1'; }
     if (filters?.batch) { query += ' AND import_batch = ?'; params.push(filters.batch); }
-    if (filters?.untaggedOnly) { query += ' AND id NOT IN (SELECT DISTINCT image_id FROM image_tag)'; }
+    if (filters?.noThemeOnly) {
+      query += ` AND id NOT IN (
+        SELECT it.image_id FROM image_tag it
+        JOIN tag t ON t.id = it.tag_id
+        JOIN tag_dimension td ON td.id = t.dimension_id
+        WHERE td.is_rating = 0
+      )`;
+    }
     const allowedSorts = ['file_name','file_size','created_at','updated_at','rating'];
     const safeSort = allowedSorts.includes(filters?.sortBy) ? filters.sortBy : 'created_at';
     const safeDir = filters?.sortDirection === 'asc' ? 'ASC' : 'DESC';

@@ -43,6 +43,13 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener(channel, subscription);
   },
 
+  onExportProgress: (callback) => {
+    const channel = IPC.EVENT_EXPORT_PROGRESS;
+    const subscription = (_event, progress) => callback(progress);
+    ipcRenderer.on(channel, subscription);
+    return () => ipcRenderer.removeListener(channel, subscription);
+  },
+
   onProjectChanged: (callback) => {
     const channel = IPC.EVENT_PROJECT_CHANGED;
     const subscription = (_event, project) => callback(project);

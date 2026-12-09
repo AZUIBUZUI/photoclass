@@ -55,9 +55,9 @@ const useStore = create((set, get) => ({
 
   // ==================== FILTERS ====================
   filterTagIds: [],
-  filterMinRating: 0,
+  filterRatings: [],
   filterFavOnly: false,
-  filterUntagged: false,
+  filterNoTheme: false,
   showFilterBar: false,
 
   setFilterTagIds: (ids) => set({ filterTagIds: ids }),
@@ -65,11 +65,14 @@ const useStore = create((set, get) => ({
     const cur = get().filterTagIds;
     set({ filterTagIds: cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id] });
   },
-  setFilterMinRating: (r) => set({ filterMinRating: r }),
+  toggleFilterRating: (r) => {
+    const cur = get().filterRatings;
+    set({ filterRatings: cur.includes(r) ? cur.filter(x => x !== r) : [...cur, r] });
+  },
   setFilterFavOnly: (f) => set({ filterFavOnly: f }),
-  setFilterUntagged: (u) => set({ filterUntagged: u }),
+  setFilterNoTheme: (u) => set({ filterNoTheme: u }),
   setShowFilterBar: (v) => set({ showFilterBar: v }),
-  clearFilters: () => set({ filterTagIds: [], filterMinRating: 0, filterFavOnly: false, filterUntagged: false }),
+  clearFilters: () => set({ filterTagIds: [], filterRatings: [], filterFavOnly: false, filterNoTheme: false }),
 
   // ==================== SETTINGS ====================
   autoAdvance: true,
